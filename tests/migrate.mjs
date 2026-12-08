@@ -117,7 +117,7 @@ if (oldSelf) {
   const state = {
     version: 1,
     savedAt: new Date().toISOString(),
-    identity: oldSelf.identity ?? { name: '星', address: '主人', since: new Date().toISOString() },
+    identity: oldSelf.identity ?? { name: '', role: '', address: '用户', since: new Date().toISOString() },
     pursuits: Array.isArray(oldSelf.pursuits) ? oldSelf.pursuits : [],
     // windows 不迁：旧进程的窗口对新进程无意义（aliveUntil 是谎言）
     windows: {},

@@ -275,7 +275,7 @@ group('19 重启后旧 aliveUntil 被清')
   check('落盘不含 aliveUntil', !raw.includes('aliveUntil'))
   check('落盘不含 thinking', !raw.includes('"thinking"'))
   const saved = JSON.parse(raw)
-  check('落盘含 identity', !!saved.identity?.name, saved.identity?.name)
+  check('落盘含 identity 对象与中性默认 address', typeof saved.identity === 'object' && saved.identity.name === '' && saved.identity.address === '用户', JSON.stringify(saved.identity))
   check('落盘含窗口 label 字段结构', typeof saved.windows === 'object')
 
   // 反向：不打开 allowPersist 时**绝不写盘**（这是防误写真实数据的关键）
@@ -532,11 +532,17 @@ group('33 第一人称渲染')
   st.recordActivity('w2', 'pwsh', '命令')
   const full = psycheSeg.renderFull(st, 'w1')
   check('带水印', full.startsWith(message.MARK_PSYCHE))
-  check('第一人称「你是」', full.includes('你是星'))
+  check('默认中性无硬编码人设（不含星/女仆/主人）', !full.includes('星') && !full.includes('女仆') && !full.includes('主人'), full.slice(0, 120))
   check('「注意力分散在 2 处」', full.includes('分散在 2 处'), full.slice(0, 120))
   check('明写「不是你在这个窗口的经历」', full.includes('不是你在这个窗口的经历'))
   check('带工具人话翻译', full.includes('在终端跑命令'))
   check('不把别处写成「另一个窗口」那种监控口径', !full.includes('另一个窗口'))
+
+  // 自定义 identity 时应按配置渲染
+  st.identity = { name: '小鲸', role: '助手', address: '伙伴', since: st.identity.since }
+  const customFull = psycheSeg.renderFull(st, 'w1')
+  check('自定义 identity 生效（含名称与角色）', customFull.includes('你是小鲸，伙伴的助手。'), customFull.slice(0, 120))
+  check('自定义 address 生效', customFull.includes('伙伴最后对它说的是「别处说的话」'))
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -2331,7 +2337,8 @@ group('51 ★ 压缩前日记')
     check('★ 日记含「压缩前日记」标题', body.includes('压缩前日记'))
     check('★ 日记写明压力百分比', /8[0-9]%|83%/.test(body), body.split('\n')[2])
     check('★ 日记含「给压缩后的自己」段', body.includes('给压缩后的自己'))
-    check('★ 日记明确说明摘要不是原话', body.includes('不是女仆的原话') || body.includes('为准'))
+    check('★ 日记明确说明摘要不是原话', body.includes('以本文为准'))
+    check('★ 日记模板默认不含私人人设（女仆/主人）', !body.includes('女仆') && !body.includes('主人'))
   }
 
   // ③ 限流：立刻再写一次必须被挡（30 分钟间隔）
@@ -3416,6 +3423,31 @@ group('65 ★ 存档搜索：压缩后想不起 seq 时的唯一入口')
   check('★ 改动后验证：「改完这个插件重启看看」能命中', sig('改完这个插件重启看看').includes('task.after-change'))
   check('★ 改动后验证：单独一句「重启了」能命中', sig('重启了').includes('task.after-change'))
   check('★ 改动后验证：「我刚改了 config.json」能命中', sig('我刚改了 config.json').includes('task.after-change'))
+
+  // ①-b task.plugin-upgrade（2026-11-29 新增，配套经验 upgrade-check-upstream-absorbed）
+  //   正向：主人当天原话 + 点名插件 / 来源，都要命中且 context.target 对得上经验条件。
+  //   反向：「装」不是「升」；升级非插件不算；官方/内置插件给 official（经验条件不含它 → 自然不命中）。
+  const upg = (t) => tac.deriveSignals(t).find((s) => s.path === 'task.plugin-upgrade')?.context?.target
+  check('★ 升级插件：「看看这个插件有什么更新」能命中（主人原话）', upg('看看这个插件有什么更新') === 'third-party')
+  check('★ 升级插件：「把 Jet Hub 升级到最新」→ jet-hub', upg('把 Jet Hub 升级到最新') === 'jet-hub')
+  check('★ 升级插件：「升级 gitee 上那个插件」→ gitee', upg('升级 gitee 上那个插件') === 'gitee')
+  check('★ 升级插件：「jet hub 有没有新版本」也算（查更新后往往就是升级）', upg('jet hub 有没有新版本') === 'jet-hub')
+  check('★ 升级插件：官方插件 → official（不在经验条件里，不命中）', upg('升级一下官方插件') === 'official')
+  check('★ 升级插件不误报：「装插件」不派发 upgrade 信号', upg('装插件') === undefined)
+  check('★ 升级插件不误报：「帮我更新一下 README」不是插件', upg('帮我更新一下 README') === undefined)
+  check('★ 升级插件不误报：裸「升级吧」不点名不派发（依赖上下文，已知边界）', upg('升级吧') === undefined)
+  //   ⚠️ 必须显式传真实经验目录：regress 开头把 MIND_DIR 设成了临时目录，
+  //   EXPERIENCE_DIR() 跟着走 ⇒ 默认读到的是空目录（正确的隔离，不是 bug）。
+  //   先例：第 68 组的 REAL_EXP68。找不到真实库时（CI / 别的机器）干净跳过。
+  const REAL_EXP_UPG = join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.dsh', 'tacit', 'experiences')
+  const realUpgradeHits = existsSync(REAL_EXP_UPG)
+    ? tac.matchBySignals(tac.deriveSignals('看看这个插件有什么更新'), 3, REAL_EXP_UPG)
+    : []
+  if (existsSync(REAL_EXP_UPG)) {
+    check('★ 升级插件：派发的信号能真的命中那条经验（真实库）', realUpgradeHits.some((e) => e.id === 'upgrade-check-upstream-absorbed'), realUpgradeHits.map((e) => e.id).join(', '))
+  } else {
+    check('真实经验库不在本机（升级插件端到端跳过）', true, REAL_EXP_UPG)
+  }
   // what 判定：提到插件/代码 → plugin-code
   const acHits = tac.deriveSignals('改完这个插件重启看看')
   const acHit = acHits.find((s) => s.path === 'task.after-change')
@@ -3849,6 +3881,97 @@ group('65 ★ 存档搜索：压缩后想不起 seq 时的唯一入口')
   check('★★ mind_status(verbose) 才给 paths', 'paths' in (await stat70.execute({ verbose: true })))
   check('★★ mind_status(verbose) 也必须是无损的', lossless(await stat70.execute({ verbose: true })), findLossy(await stat70.execute({ verbose: true })) ?? '通过')
 
+  // ── 2026-12-05 补：不可枚举键这一种形态（旧判据抓不到，真机必红）──
+  //
+  // 🩸 真机现象（2026-12-05 主人实测）：
+  //   `mind_status {verbose:true}` 每次必报 value is not lossless JSON，不带 verbose 正常。
+  //
+  //   根因是**同一道防线的第二种形态**，上面那套 lossless()/findLossy() 抓不到它：
+  //     ① readConfig() 给配置挂两个**不可枚举**属性 __corrupted / __corruptReason
+  //        （lib/config.js:243-244）；
+  //     ② verbose 分支把 cfg **原样**放进返回值（旧 lib/tools.js:241）；
+  //     ③ 宿主 dsh-util-values 的 enumerableStringKeys() 一看到不可枚举自有键就整值拒收
+  //        （app.asar dsh/node_modules/@deepseek-ai/dsh-util-values/lib/index.js:670-672）。
+  //
+  //   ⚠️ 为什么旧判据必然假绿：lossless() 用 Object.keys()，**只列可枚举键**；
+  //      findLossy() 也只遍历 Object.keys()。两者都看不见不可枚举键，
+  //      于是「宿主会拒」的对象被这两条判成「无损」——816 项全绿而真机每次报错。
+  //      这就是本项目反复出现的「测试全绿但实际没用」。
+  //
+  //   所以这一组必须用**宿主自己的口径**（Reflect.ownKeys + propertyIsEnumerable）重新判，
+  //   并且必须能判出修复前的形状（反向验证），否则判据没有区分力。
+  {
+    /**
+     * 宿主口径的忠实复刻（app.asar dsh-util-values/lib/index.js:676-760）。
+     *
+     * ⚠️ 判据必须按宿主**实际**的行为写，不能按「我觉得无损该是什么」写：
+     *   · null / boolean / string / 有限数 → 接受（-0 也拒）；
+     *   · 非对象（undefined / function / symbol / bigint）→ **拒**；
+     *   · 对象/数组 → 原型必须是本 realm 的内建 Object/Array 原型，且
+     *     自有键必须**全部是字符串且全部可枚举**（不可枚举键 → 拒）；
+     *   · 环 → 拒。
+     *
+     * ⚠️ 2026-12-05 第一版写错过一次：只判了键的形态，忘了判 undefined 值，
+     *   于是 `{paths: undefined}` 被这条新判据判成「接受」——而宿主是拒的。
+     *   那条正是 2026-11-06 修过的第一种形态，不能因为换了判据就把它漏掉。
+     */
+    const hostAccepts = (v) => {
+      const ancestors = new Set()
+      const walk = (o) => {
+        if (o === null) return true
+        if (typeof o === 'boolean' || typeof o === 'string') return true
+        if (typeof o === 'number') return Number.isFinite(o) && !Object.is(o, -0)
+        if (typeof o !== 'object') return false // undefined / function / symbol / bigint
+        if (ancestors.has(o)) return false
+        ancestors.add(o)
+        const ok = Array.isArray(o)
+          ? o.every(walk)
+          : Reflect.ownKeys(o).every(
+              (k) => typeof k === 'string' && Object.prototype.propertyIsEnumerable.call(o, k) && walk(o[k]),
+            )
+        ancestors.delete(o)
+        return ok
+      }
+      return walk(v)
+    }
+
+    const r70v = await stat70.execute({ verbose: true })
+    check('★★★ mind_status(verbose) 通过宿主口径（不可枚举键也算）', hostAccepts(r70v), 'verbose 输出里 config 仍带不可枚举键')
+    check('★★ verbose 输出的 config 不含任何不可枚举自有键', 'config' in r70v && Reflect.ownKeys(r70v.config).every((k) => Object.prototype.propertyIsEnumerable.call(r70v.config, k)), JSON.stringify(Reflect.ownKeys(r70v.config ?? {})))
+    check('★★ 非 verbose 输出同样通过宿主口径', hostAccepts(r70))
+
+    // ── 承重点：必须用**真的带不可枚举键**的配置再跑一遍 ──
+    //
+    // ⚠️ 2026-12-05 踩过：上面那三条用的是 defs70 —— 它注入的是
+    //   `config: configMod.DEFAULT_CONFIG`，而 DEFAULT_CONFIG **不带**不可枚举键
+    //   （那两键是 readConfig() 才挂上的）。于是把 tools.js 换回修复前，
+    //   这三条**依然全绿** —— 判据根本没碰到真前提，属于假绿。
+    //   这一组必须自己造一份 readConfig() 的配置再跑，才是真机情形。
+    const defs70real = toolsMod.makeToolDefinitions(st70, {
+      config: configMod.readConfig(),
+      getConfig: () => configMod.readConfig(),
+      log: () => {},
+      CLI_PATH: '/x/cli.mjs',
+    })
+    const stat70real = defs70real.find((d) => d.name === 'mind_status')
+    const r70real = await stat70real.execute({ verbose: true })
+    check('★ 承重前置：readConfig() 的配置确实带不可枚举键', !hostAccepts({ ok: true, config: configMod.readConfig() }), '若这条绿了，本组前提已变')
+    check('★★★ 承重点：真机配置下 mind_status(verbose) 通过宿主口径', hostAccepts(r70real), 'verbose 输出里 config 仍带不可枚举键（修复没生效或被改回）')
+    check('★★ 承重点：真机配置下 config 无不可枚举自有键', Reflect.ownKeys(r70real.config ?? {}).every((k) => Object.prototype.propertyIsEnumerable.call(r70real.config, k)), JSON.stringify(Reflect.ownKeys(r70real.config ?? {})))
+
+    // ── 反向验证：修复前的形状必须被判否，否则上面两条只是碰巧通过 ──
+    const cfgReal = configMod.readConfig()
+    check('★ 反向前置：readConfig() 确实带不可枚举键（复现真机前提）', !hostAccepts({ ok: true, config: cfgReal }), '若这条绿了，说明前提已变，本组判据要重写')
+    check('★★ 反向：修复前形状 {config: cfg} 被宿主口径判否', !hostAccepts({ ok: true, config: cfgReal }))
+    check('★★ 反向：修复后形状 {config: {...cfg}} 被宿主口径接受', hostAccepts({ ok: true, config: { ...cfgReal } }))
+    // 反向第二层：确认 hostAccepts 不是「一律返回 false」
+    check('★ 反向对照：普通对象必须被判接受', hostAccepts({ ok: true, a: 1, b: { c: [1, 2, null] } }))
+    check('★★ 反向对照：undefined 值仍被判否（2026-11-06 修过的第一种形态没被漏掉）', !hostAccepts({ ok: true, paths: undefined }), '新判据漏了 undefined 这一形态')
+    check('★ 反向对照：NaN 判否', !hostAccepts({ a: NaN }))
+    check('★ 反向对照：function 判否', !hostAccepts({ a: () => 1 }))
+    check('★ 反向对照：不可枚举键判否', !hostAccepts(Object.defineProperty({ ok: true }, 'hidden', { value: 1, enumerable: false })))
+  }
+
   // ── 反向验证：把 paths 改回 undefined 写法，lossless 必须能判出来 ──
   //
   // ⚠️ 没有这一步，上面的判据可能只是"碰巧通过"。
@@ -4002,7 +4125,7 @@ group('72 ★ inbox 采集双闸门（行为级）')
     think72 = !think72
     ctx._emit('agent/status', { agent: a, status: think72 ? 'running' : 'idle' })
     const t = inj(await fire(ctx, a, step)) ?? ''
-    const m = /主人在这处最后说的是「([^」]*)」/.exec(t)
+    const m = /在这处最后说的是「([^」]*)」/.exec(t)
     return m ? m[1] : null
   }
 
@@ -4323,8 +4446,10 @@ group('73 ★ 日记含未结追求')
   const diaryMod = await import(`file:///${join(ROOT, 'lib', 'diary.js').split('\\').join('/')}?t=${Date.now()}`)
   check('★ 90-① lifeline 的日记目录 = diary.js 的 DIARY_DIR（同源）', life.DIARY_DIR() === diaryMod.DIARY_DIR(), life.DIARY_DIR())
 
-  // ② 造两个月、三天日记，rebuild 后应有 2 个月
+  // ② 造两个月、三天日记，rebuild 后应有 2 个月（先清掉前面测试组写的当月日记，避免跨月抖动）
   const dd = life.DIARY_DIR()
+  rmSync(dd, { recursive: true, force: true })
+  rmSync(life.LIFELINE_PATH(), { force: true })
   mkdirSync(dd, { recursive: true })
   const mk = (name, body) => writeFileSync(join(dd, name), body, 'utf8')
   mk('s-life-2026-10-03T10-00-00.md', '# 压缩前日记 · 2026-10-03\n\n## 已作废的结论\n- 旧方案 A 被取代\n\n今天在改 D:\\workspace\\dsh-mind\\lib\\index.js 的注入逻辑。\n主人说「先别动那段」。\n')
