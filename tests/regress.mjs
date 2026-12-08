@@ -533,16 +533,24 @@ group('33 第一人称渲染')
   const full = psycheSeg.renderFull(st, 'w1')
   check('带水印', full.startsWith(message.MARK_PSYCHE))
   check('默认中性无硬编码人设（不含星/女仆/主人）', !full.includes('星') && !full.includes('女仆') && !full.includes('主人'), full.slice(0, 120))
-  check('「注意力分散在 2 处」', full.includes('分散在 2 处'), full.slice(0, 120))
-  check('明写「不是你在这个窗口的经历」', full.includes('不是你在这个窗口的经历'))
+  check('客观中性多会话描述（含 2 个活跃会话，无注意力分散/醒着拟人化）', full.includes('当前共有 2 个活跃会话') && !full.includes('注意力分散') && !full.includes('醒着'), full.slice(0, 120))
+  check('明写「非本会话上下文」', full.includes('非本会话上下文'))
   check('带工具人话翻译', full.includes('在终端跑命令'))
   check('不把别处写成「另一个窗口」那种监控口径', !full.includes('另一个窗口'))
+
+  // 旧版自动写入的「星/女仆/主人」默认三元组应自动清洗为中性默认
+  const legacySt = new stateMod.Store()
+  legacySt._applySnapshot({ identity: { name: '星', role: '女仆', address: '主人', since: '2026-11-01' } })
+  legacySt.touch('w1')
+  const migratedFull = psycheSeg.renderFull(legacySt, 'w1')
+  check('旧版 state.json 默认人设自动清洗', legacySt.identity.name === '' && legacySt.identity.role === '' && legacySt.identity.address === '用户' && legacySt.dirty === true)
+  check('清洗后注入不含星/女仆/主人', !migratedFull.includes('星') && !migratedFull.includes('女仆') && !migratedFull.includes('主人'), migratedFull.slice(0, 120))
 
   // 自定义 identity 时应按配置渲染
   st.identity = { name: '小鲸', role: '助手', address: '伙伴', since: st.identity.since }
   const customFull = psycheSeg.renderFull(st, 'w1')
   check('自定义 identity 生效（含名称与角色）', customFull.includes('你是小鲸，伙伴的助手。'), customFull.slice(0, 120))
-  check('自定义 address 生效', customFull.includes('伙伴最后对它说的是「别处说的话」'))
+  check('自定义 address 生效', customFull.includes('伙伴最后一条消息：「别处说的话」'))
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -562,12 +570,12 @@ group('34 增量与指纹对称')
   check('增量表达了别处的用户发言', d1.includes('新的吩咐'), d1)
   check('增量头带水印', d1.startsWith('【自我觉知 · 增量'))
 
-  // 自己消失不能被报成「自己不再醒着」
+  // 自己消失不能被报成「自己不再活跃」
   const snap2 = psycheSeg.snapOf(st, 'w1')
   st.dispose('w2')
   st.windows.delete('w2')
   const d2 = psycheSeg.renderDelta(st, 'w1', snap2)
-  check('报别人的消失', d2.includes('不再醒着'))
+  check('报别人的消失', d2.includes('会话已不再活跃') && !d2.includes('不再醒着'))
   check('绝不报自己的死讯', !d2.includes('w1'))
 }
 
@@ -4125,7 +4133,7 @@ group('72 ★ inbox 采集双闸门（行为级）')
     think72 = !think72
     ctx._emit('agent/status', { agent: a, status: think72 ? 'running' : 'idle' })
     const t = inj(await fire(ctx, a, step)) ?? ''
-    const m = /在这处最后说的是「([^」]*)」/.exec(t)
+    const m = /在本会话最后一条消息：「([^」]*)」/.exec(t)
     return m ? m[1] : null
   }
 
